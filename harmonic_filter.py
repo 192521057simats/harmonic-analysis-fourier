@@ -72,6 +72,8 @@ def calculate_thd_from_harmonics(
 
     sum_sq_rms = 0.0
     sum_sq_peak = 0.0
+    sum_sq_odd_rms = 0.0
+    sum_sq_even_rms = 0.0
     contributions = {}
 
     for h in harmonics_list[1:]:
@@ -84,13 +86,21 @@ def calculate_thd_from_harmonics(
 
         sum_sq_rms += vn_rms ** 2
         sum_sq_peak += vn_peak ** 2
+        if n % 2 != 0:
+            sum_sq_odd_rms += vn_rms ** 2
+        else:
+            sum_sq_even_rms += vn_rms ** 2
         contributions[n] = (vn_peak / v1_peak) * 100.0
 
     harmonic_rms = float(np.sqrt(sum_sq_rms))
     harmonic_peak_rss = float(np.sqrt(sum_sq_peak))
+    odd_harmonic_rms = float(np.sqrt(sum_sq_odd_rms))
+    even_harmonic_rms = float(np.sqrt(sum_sq_even_rms))
 
     # IEEE Standard 519: THD_F = (Harmonic RMS / Fundamental RMS) * 100
     thd_f = (harmonic_rms / v1_rms) * 100.0 if v1_rms > 0 else 0.0
+    odd_thd = (odd_harmonic_rms / v1_rms) * 100.0 if v1_rms > 0 else 0.0
+    even_thd = (even_harmonic_rms / v1_rms) * 100.0 if v1_rms > 0 else 0.0
 
     # THD relative to total signal: THD_R = sqrt(sum Vn^2 / (V1^2 + sum Vn^2))
     total_rss = np.sqrt(v1_rms**2 + harmonic_rms**2)
@@ -99,6 +109,8 @@ def calculate_thd_from_harmonics(
     return {
         "thd_percent": round(thd_f, 2),
         "thd_r_percent": round(thd_r, 2),
+        "odd_thd_percent": round(odd_thd, 2),
+        "even_thd_percent": round(even_thd, 2),
         "fundamental_peak": round(v1_peak, 4),
         "fundamental_rms": round(v1_rms, 4),
         "harmonic_rms": round(harmonic_rms, 4),

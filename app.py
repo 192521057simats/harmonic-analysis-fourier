@@ -39,6 +39,7 @@ from fourier_analysis import (
     identify_harmonics,
     reconstruct_signal_from_harmonics,
     compute_reconstruction_error,
+    compute_trigonometric_fourier_coefficients,
 )
 from harmonic_filter import (
     calculate_thd_from_harmonics,
@@ -78,6 +79,16 @@ CUSTOM_CSS = """
 .stApp {
     background-color: #0A0F1D;
     color: #F8FAFC;
+}
+
+/* Ensure header & all widget labels stay readable even if theme config is absent */
+header[data-testid="stHeader"] {
+    background-color: #0A0F1D;
+}
+.stApp label, .stApp [data-testid="stWidgetLabel"] p,
+[data-testid="stSidebar"] label, [data-testid="stSidebar"] p,
+[data-testid="stSidebar"] span {
+    color: #E2E8F0 !important;
 }
 
 /* Sidebar Customization */
@@ -253,6 +264,7 @@ def get_current_signal_data():
     # FFT Spectrum & Harmonics
     spectrum = compute_fourier_spectrum(sig, actual_Fs)
     harmonics_list, harmonics_df = identify_harmonics(spectrum, configured_f0=f0, max_harmonic=15)
+    trig_series = compute_trigonometric_fourier_coefficients(sig, t, fundamental_freq=f0, max_harmonic=15)
     thd_info = calculate_thd_from_harmonics(harmonics_list)
 
     return {
@@ -264,6 +276,7 @@ def get_current_signal_data():
         "spectrum": spectrum,
         "harmonics_list": harmonics_list,
         "harmonics_df": harmonics_df,
+        "trig_series": trig_series,
         "thd_info": thd_info,
     }
 
@@ -387,6 +400,7 @@ try:
     spectrum = data["spectrum"]
     harmonics_list = data["harmonics_list"]
     harmonics_df = data["harmonics_df"]
+    trig_series = data["trig_series"]
     thd_info = data["thd_info"]
 except Exception as err:
     st.error(f"Error processing electrical signal: {err}")
@@ -676,7 +690,11 @@ elif st.session_state.active_page == "Fourier Analysis":
     </div>
     """, unsafe_allow_html=True)
 
-    tab_fft, tab_recon = st.tabs(["📈 Frequency Spectrum & Harmonic Peaks", "🔬 Fourier Series Reconstruction"])
+    tab_fft, tab_recon, tab_steps = st.tabs([
+        "📈 Frequency Spectrum & Harmonic Peaks",
+        "🔬 Fourier Series Reconstruction",
+        "📐 Step-by-Step Fourier Solution (PPT)",
+    ])
 
     with tab_fft:
         st.markdown("### A. One-Sided Frequency Spectrum |V(f)|")
@@ -730,10 +748,42 @@ elif st.session_state.active_page == "Fourier Analysis":
         )
         st.plotly_chart(fig_spec, use_container_width=True)
 
-        st.markdown("### B. Harmonic Analysis Table")
-        st.caption("Auto-detected integer harmonic multiples of the fundamental frequency with peak, RMS, and phase angles.")
+        st.markdown("### B. Harmonic Analysis Table ($a_n, b_n, C_n$ & Parity Filter)")
+        parity_filter = st.radio(
+            "Filter Harmonics by Parity",
+            ["All Harmonics (H1–H15)", "Odd Harmonics Only (H1, H3, H5, H7...)", "Even Harmonics Only (H2, H4, H6...)"],
+            horizontal=True,
+            key="fft_parity_filter",
+        )
+
+        # Merge trigonometric Fourier coefficients (an, bn, Cn) into the table
+        trig_map = {c["order"]: c for c in trig_series.get("coefficients", [])}
+        enriched_df = harmonics_df.copy()
+        enriched_df["aₙ (Cos, V)"] = [
+            round(trig_map.get(int(row["Order (n)"][1:]), {}).get("a_n", 0.0), 4)
+            for _, row in enriched_df.iterrows()
+        ]
+        enriched_df["bₙ (Sin, V)"] = [
+            round(trig_map.get(int(row["Order (n)"][1:]), {}).get("b_n", 0.0), 4)
+            for _, row in enriched_df.iterrows()
+        ]
+        enriched_df["Cₙ = √(aₙ²+bₙ²) (V)"] = [
+            round(trig_map.get(int(row["Order (n)"][1:]), {}).get("C_n", 0.0), 4)
+            for _, row in enriched_df.iterrows()
+        ]
+
+        if "Odd Harmonics Only" in parity_filter:
+            enriched_df = enriched_df[
+                enriched_df["Order (n)"].apply(lambda x: int(x[1:]) % 2 != 0)
+            ]
+        elif "Even Harmonics Only" in parity_filter:
+            enriched_df = enriched_df[
+                enriched_df["Order (n)"].apply(lambda x: int(x[1:]) % 2 == 0)
+            ]
+
+        st.caption("Includes trigonometric Fourier Series coefficients ($a_n$, $b_n$, $C_n$) alongside FFT peak, RMS, and phase angles.")
         st.dataframe(
-            harmonics_df,
+            enriched_df,
             use_container_width=True,
             hide_index=True,
         )
@@ -828,6 +878,96 @@ elif st.session_state.active_page == "Fourier Analysis":
         fig_recon.update_yaxes(title_text="Error [V]", row=2, col=1, gridcolor="#1E293B", tickfont=dict(color="#94A3B8"))
 
         st.plotly_chart(fig_recon, use_container_width=True)
+
+    with tab_steps:
+        st.markdown("### 📐 Step-by-Step Fourier Series Solution & Odd Harmonics")
+        st.caption("Matches the standard Applied Mathematics analytical & numerical procedure.")
+
+        if st.button("⚡ Load PPT Square Wave Example (100 V, 50 Hz)", key="btn_load_ppt_sq"):
+            st.session_state.signal_type = "Square Wave"
+            st.session_state.fundamental_freq = 50.0
+            st.session_state.amplitude = 100.0
+            st.session_state.noise_percent = 0.0
+            st.session_state.coherent_sampling = True
+            st.rerun()
+
+        f0_s = st.session_state.fundamental_freq
+        vm_s = st.session_state.amplitude
+        omega0 = trig_series.get("omega0", 2.0 * np.pi * f0_s)
+        dc_val = trig_series.get("dc_offset", 0.0)
+        coeffs = trig_series.get("coefficients", [])
+        odd_coeffs = [c for c in coeffs if c["order"] % 2 != 0]
+        even_coeffs = [c for c in coeffs if c["order"] % 2 == 0]
+
+        st.markdown("#### Step 1: Identify Signal & Angular Frequency ($\omega_0$)")
+        s1a, s1b, s1c, s1d = st.columns(4)
+        with s1a:
+            st.metric("Signal Type", st.session_state.signal_type)
+        with s1b:
+            st.metric("Fundamental Freq (f₀)", f"{f0_s:.1f} Hz")
+        with s1c:
+            st.metric("Peak Amplitude (Vₘ)", f"{vm_s:.2f} V")
+        with s1d:
+            st.metric("Angular Freq (ω₀ = 2πf₀)", f"{omega0:.2f} rad/s")
+
+        st.markdown("#### Step 2: Trigonometric Fourier Series Representation")
+        st.latex(r"f(t) = \frac{a_0}{2} + \sum_{n=1}^{\infty} \left[ a_n \cos(n\omega_0 t) + b_n \sin(n\omega_0 t) \right], \quad C_n = \sqrt{a_n^2 + b_n^2}")
+        terms = []
+        for c in coeffs[:7]:
+            if c["C_n"] > 0.01 * max(vm_s, 1.0):
+                if abs(c["b_n"]) >= abs(c["a_n"]):
+                    terms.append(f"{c['b_n']:.2f}\\sin({c['omega_n']:.2f}t)")
+                else:
+                    terms.append(f"{c['a_n']:.2f}\\cos({c['omega_n']:.2f}t)")
+        series_preview = " + ".join(terms) if terms else "0"
+        st.latex(rf"v(t) \approx {dc_val:.2f} + {series_preview} + \dots")
+
+        st.markdown("#### Step 3: Odd Harmonics Calculation ($n = 1, 3, 5, 7, \dots$)")
+        if st.session_state.signal_type == "Square Wave":
+            st.info(
+                f"For an ideal symmetrical **Square Wave** ($V_m = {vm_s:.2f}\\text{{ V}}$), "
+                f"even harmonics are zero and odd harmonics follow $C_n = \\frac{{4V_m}}{{n\\pi}}$."
+            )
+
+        odd_cols = st.columns(min(5, len(odd_coeffs)))
+        for idx, c in enumerate(odd_coeffs[:5]):
+            with odd_cols[idx]:
+                st.markdown(f"""
+                <div class="metric-container">
+                    <div class="metric-title">H{c['order']} ({c['frequency']:.0f} Hz)</div>
+                    <div class="metric-value">{c['C_n']:.2f} <span style="font-size: 0.9rem; color: #94A3B8;">V</span></div>
+                    <div class="metric-sub">a={c['a_n']:.2f}, b={c['b_n']:.2f}</div>
+                </div>
+                """, unsafe_allow_html=True)
+
+        odd_rows = []
+        for c in odd_coeffs:
+            row_dict = {
+                "Odd Harmonic": f"H{c['order']}",
+                "Frequency (Hz)": round(c["frequency"], 2),
+                "ωₙ (rad/s)": round(c["omega_n"], 2),
+                "aₙ (Cos, V)": round(c["a_n"], 4),
+                "bₙ (Sin, V)": round(c["b_n"], 4),
+                "Amplitude Cₙ (V)": round(c["C_n"], 4),
+            }
+            if st.session_state.signal_type == "Square Wave":
+                row_dict["Theoretical 4Vₘ/(nπ) (V)"] = round((4.0 * vm_s) / (c["order"] * np.pi), 4)
+            odd_rows.append(row_dict)
+        st.dataframe(pd.DataFrame(odd_rows), use_container_width=True, hide_index=True)
+
+        max_even = max([c["C_n"] for c in even_coeffs], default=0.0)
+        st.caption(f"Maximum Even Harmonic Amplitude (H2, H4, H6...): {max_even:.4f} V")
+
+        st.markdown("#### Step 4: Total Harmonic Distortion (Odd vs. Even Breakdown)")
+        t1, t2, t3 = st.columns(3)
+        with t1:
+            st.metric("Odd-Harmonic THD", f"{thd_info.get('odd_thd_percent', 0.0):.2f} %")
+        with t2:
+            st.metric("Even-Harmonic THD", f"{thd_info.get('even_thd_percent', 0.0):.2f} %")
+        with t3:
+            st.metric("Total THD (Measured)", f"{thd_info.get('thd_percent', 0.0):.2f} %")
+        if st.session_state.signal_type == "Square Wave":
+            st.latex(r"\text{Ideal Square Wave (All } \infty \text{ Odd Harmonics): } \text{THD} = \sqrt{\frac{\pi^2}{8} - 1} \times 100\% \approx 48.34\%")
 
 
 # =============================================================
@@ -1286,15 +1426,15 @@ elif st.session_state.active_page == "About Project":
         st.markdown("""
         <div class="metric-container">
             <h3 style="color: #00F5D4; margin: 0 0 6px 0;">Harmonic Analysis of Electrical Signals Using Fourier Series</h3>
-            <p style="color: #94A3B8; margin-bottom: 12px;">Second-Year Applied Mathematics / Electrical Engineering Team Project</p>
+            <p style="color: #94A3B8; margin-bottom: 12px;">SIMATS Engineering — Saveetha Institute of Medical And Technical Sciences</p>
             <table style="width: 100%; border-collapse: collapse; color: #E2E8F0; font-size: 0.9rem;">
                 <tr style="border-bottom: 1px solid #1E293B;">
-                    <td style="padding: 8px 0; color: #94A3B8;">Project Type:</td>
-                    <td style="padding: 8px 0; font-weight: 600;">Interactive Signal Processing & Power Quality Workbench</td>
+                    <td style="padding: 8px 0; color: #94A3B8;">Team Members:</td>
+                    <td style="padding: 8px 0; font-weight: 600;">Sivakumar M (192521057) &amp; Srinivas N (192372358)</td>
                 </tr>
                 <tr style="border-bottom: 1px solid #1E293B;">
-                    <td style="padding: 8px 0; color: #94A3B8;">Team Size:</td>
-                    <td style="padding: 8px 0; font-weight: 600;">2 Students (Pair Programming)</td>
+                    <td style="padding: 8px 0; color: #94A3B8;">Guided By:</td>
+                    <td style="padding: 8px 0; font-weight: 600;">Dr. A. Dhanalakshmi</td>
                 </tr>
                 <tr style="border-bottom: 1px solid #1E293B;">
                     <td style="padding: 8px 0; color: #94A3B8;">Mathematical Foundation:</td>

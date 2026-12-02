@@ -313,3 +313,48 @@ def compute_reconstruction_error(
         "r2_percent": r2,
         "error_signal": error,
     }
+
+
+def compute_trigonometric_fourier_coefficients(
+    signal: np.ndarray,
+    t: np.ndarray,
+    fundamental_freq: float,
+    max_harmonic: int = 15,
+) -> Dict:
+    """
+    Compute trigonometric Fourier Series coefficients (a0, an, bn, Cn)
+    via numerical trapezoidal integration over the sampled period(s):
+        f(t) = a0/2 + sum [ an*cos(n*w0*t) + bn*sin(n*w0*t) ]
+        Cn = sqrt(an^2 + bn^2),  w0 = 2*pi*f0
+    """
+    if len(signal) < 2 or len(t) < 2 or fundamental_freq <= 0:
+        return {"omega0": 0.0, "a0": 0.0, "dc_offset": 0.0, "coefficients": []}
+
+    trapz_fn = getattr(np, "trapezoid", None) or np.trapz
+    dt = t[1] - t[0]
+    total_dur = (t[-1] - t[0]) + dt
+    omega0 = 2.0 * np.pi * fundamental_freq
+
+    a0 = float((2.0 / total_dur) * trapz_fn(signal, t))
+    coeffs = []
+    for n in range(1, max_harmonic + 1):
+        angle = n * omega0 * t
+        an = float((2.0 / total_dur) * trapz_fn(signal * np.cos(angle), t))
+        bn = float((2.0 / total_dur) * trapz_fn(signal * np.sin(angle), t))
+        cn = float(np.sqrt(an**2 + bn**2))
+        coeffs.append({
+            "order": n,
+            "parity": "Odd" if n % 2 != 0 else "Even",
+            "frequency": n * fundamental_freq,
+            "omega_n": n * omega0,
+            "a_n": an,
+            "b_n": bn,
+            "C_n": cn,
+        })
+
+    return {
+        "omega0": float(omega0),
+        "a0": a0,
+        "dc_offset": a0 / 2.0,
+        "coefficients": coeffs,
+    }
